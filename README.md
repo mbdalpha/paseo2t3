@@ -12,7 +12,7 @@ which matters when Paseo never persisted agent records: Paseo 0.11.x only writes
 `~/.paseo/agents/` once an agent exists, and the agents themselves are thin pointers to
 those native sessions anyway.
 
-Built against Paseo 0.11.3 and T3 Code 0.1.5.
+Built against Paseo 0.11.3 and T3 Code 0.1.17.
 
 ## What carries over
 
@@ -27,27 +27,15 @@ Built against Paseo 0.11.3 and T3 Code 0.1.5.
 | conversation so far            | thread messages (`t3-history/backfill.ts`)    |
 | sub-agent (`paseo.parent-agent-id`) | thread nested under its parent (`t3-history/backfill.ts`) |
 
-**Claude threads are linked on import.** T3 Code (0.1.5 and main as of 2026-10-31) passes
-`resume` to Claude Code only once a thread has a recorded provider turn. Left alone, the first
-message in an imported Claude thread asks Claude Code to create a new session under the
-existing id, which it refuses, so the message fails with "Provider turn failed". Because the
-thread has no messages yet, T3 also retitles it from that message, so it loses its Paseo title.
-To avoid both, the import sends each Claude thread one short `[paseo2t3]` note and waits for
-that turn to fail. The failure records a provider turn, and the user's first message then
-resumes the original session with full history (verified with a codeword planted in a
-throwaway session). Claude Code rejects the note before any model call; T3 passes it to the
-next turn as earlier context. Codex threads are not affected and are not linked. Tracked
-upstream as [t3code#15243](https://github.com/pingdotgg/t3code/issues/15243), with a fix in
-[t3code#23219](https://github.com/pingdotgg/t3code/pull/23219).
+**The first message resumes a Claude session.** T3 Code looks for the session's transcript in
+its own Claude home (`~/.claude`, or its `CLAUDE_CONFIG_DIR`) and resumes it if it is there.
+The import sends nothing to Claude Code. If this machine has no transcript for a session, the
+import prints `no transcript at`; its thread is still created, but T3 can only start a new
+session there.
 
-A thread is linked only when its transcript is where Claude Code looks it up
-(`<claude home>/projects/<cwd with non-alphanumerics as '-'>/<id>.jsonl`); otherwise the
-first turn would start a new session and reach the model, so the import prints
-`not linked` instead. The first link turn runs alone, and the rest run eight at a time once
-one has linked. If T3 resumes on the first turn instead, the note reaches the model in that
-one session: the import stops that turn as soon as a reply appears, says so and links
-nothing else. It also stops if the first link turn times out, since that may be the same
-case. `--no-link` turns linking off.
+This needs T3 Code 0.1.10 or later. Up to 0.1.6, the first message in an imported Claude
+thread fails ([t3code#15243](https://github.com/pingdotgg/t3code/issues/15243)) and has to be
+sent again; up to 0.1.9, T3 also retitles the thread from that message.
 
 Not carried over: Paseo's in-memory timeline (Paseo never stores one), schedules, voice
 settings. `import` alone leaves threads **empty in T3's UI** (the provider still has the full
@@ -83,11 +71,7 @@ paseo2t3 import --t3-home ~/.t3 --token-file /tmp/t3-token --apply
 - The T3 server must be running; the tool only uses its public API (`/api/projects/mutate`
   and the `orchestration.dispatchCommand` WebSocket RPC), never its database.
 - Re-running is safe: ids are derived from `(provider, native session id)`, existing threads
-  are reported as already present, and T3 deduplicates repeated commands. A re-run also
-  links existing Claude threads that have no provider turn yet (a failed link is retried),
-  and puts back the imported title on a thread T3 retitled from the user's first message
-  when no turn has completed. That restore happens once per thread, so a later rename by
-  hand stays.
+  are reported as already present and left as they are, and T3 deduplicates repeated commands.
 - `--map FROM=TO` rewrites path prefixes when sessions were recorded under another home.
 - Project roots must exist on the machine running the import (`--no-path-check` to skip).
 - Claude sessions are placed at their exact original cwd, because Claude Code looks a
@@ -111,7 +95,7 @@ projection code and transcript parser, so the result is what T3's importer would
 It runs from a T3 Code source checkout of the same version as the server, with Node 26:
 
 ```sh
-git clone --depth 1 --branch v0.1.5 https://github.com/pingdotgg/t3code
+git clone --depth 1 --branch v0.1.17 https://github.com/pingdotgg/t3code
 (cd t3code && corepack pnpm install --filter 't3...' --frozen-lockfile --ignore-scripts)
 cp t3-history/backfill.ts t3code/apps/server/src/paseo2t3-backfill.ts
 
@@ -146,9 +130,8 @@ everything, checks what T3 persisted (native session refs, archive state, worktr
 titles, project count), then re-imports to prove nothing is duplicated. It never touches
 `~/.t3`: the T3 runtime is cached in `e2e/.cache` (override with `T3_RUNTIME_HOME`). T3 runs
 Claude threads through `e2e/fake-claude.mjs`, which logs its arguments and fails every turn, so
-the run checks that the link turn asks for `--session-id`, that the next message asks for
-`--resume`, that a re-import restores a title T3 replaced, and that a later re-import keeps
-a manual rename. With `T3_SRC` (a prepared T3 source checkout) and `T3_NODE` (Node 26) set,
-it also runs the history backfill against the running server and checks the messages
-(without the turn continued in T3) and the sub-agent nesting. It needs Node 22.13+ and
-git, and makes no model calls.
+the run checks that the import starts no turn, that the first message asks for `--resume` and
+keeps the imported title, and that a re-import keeps a manual rename. With `T3_SRC` (a
+prepared T3 source checkout) and `T3_NODE` (Node 26) set, it also runs the history backfill
+against the running server and checks the messages (without the turn continued in T3) and the
+sub-agent nesting. It needs Node 22.13+ and git, and makes no model calls.

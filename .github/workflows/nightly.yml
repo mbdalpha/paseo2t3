@@ -116,8 +116,7 @@ jobs:
           notes="Nightly build of ${GITHUB_SHA::7} ($(date -u +%F)).
 
           E2E-tested against T3 Code ${t3_pin} on Linux, Windows and macOS.
-          Known T3 issue: the first message in an imported Claude thread fails; send it again.
-          See the README for details."
+          Needs T3 Code 0.1.10 or later. See the README for details."
           gh release delete nightly --yes --cleanup-tag 2>/dev/null || true
           gh release create nightly dist/* \
             --prerelease \
