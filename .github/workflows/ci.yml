@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      t3-version:
+        description: "t3 npm version for the E2E run (empty = the pin in e2e/package.json)"
+        type: string
+        default: ""
   workflow_call:
     inputs:
       t3-version:

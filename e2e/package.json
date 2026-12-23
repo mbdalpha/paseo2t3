@@ -7,6 +7,6 @@
     "test": "node run.mjs"
   },
   "dependencies": {
-    "t3": "0.1.5"
+    "t3": "0.1.17"
   }
 }

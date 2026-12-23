@@ -19,6 +19,7 @@ import readline from "node:readline";
 import util from "node:util";
 import { parseArgs } from "node:util";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { EventId, MessageId, ProviderInstanceId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
@@ -338,5 +339,6 @@ function messageEvents(threadId: ThreadId, index: number, message: { role: "user
 
 const layer = Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(
   Layer.provideMerge(NodeSqliteClient.layer({ filename: args.db })),
+  Layer.provide(NodeCrypto.layer),
 );
 await Effect.runPromise(program.pipe(Effect.provide(layer)));

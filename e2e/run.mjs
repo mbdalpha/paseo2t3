@@ -44,7 +44,8 @@ const claudeCalls = () =>
     .filter((args) => [IDS.claudeNative, IDS.claudeViaPaseo].includes(argAfter(args, "--session-id") ?? argAfter(args, "--resume")));
 
 const log = (...args) => console.log("[e2e]", ...args);
-const env = { ...process.env, T3CODE_HOME: runtimeHome };
+// T3 looks a session up in its own Claude home before it resumes it, so it gets the fixture's.
+const env = { ...process.env, T3CODE_HOME: runtimeHome, CLAUDE_CONFIG_DIR: p("claude") };
 const t3 = (...args) => execFileSync(process.execPath, [t3Launcher, ...args], { env, encoding: "utf8" });
 const git = (...args) => execFileSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", ...args], { encoding: "utf8" });
 
@@ -141,7 +142,7 @@ try {
   assert.ok(!parentFiltered.sessions.some((s) => s.native_id === IDS.codexArchived), "archived sub-agent of a filtered-out agent is skipped");
   log("scan ok");
 
-  // T3 runs Claude threads through a stub, so linking is checked without model calls.
+  // T3 runs Claude threads through a stub, so resuming is checked without model calls.
   fs.mkdirSync(path.dirname(fakeClaude), { recursive: true });
   fs.copyFileSync(path.join(here, "fake-claude.mjs"), fakeClaude);
   fs.mkdirSync(path.join(t3Data, "userdata"), { recursive: true });
@@ -177,14 +178,9 @@ try {
   const first = tool("import", ...common, ...target, "--apply");
   assert.match(first, /Done: 6 imported, 0 already present, 0 failure/, first);
   assert.match(first, /does not exist here/, "missing project root is reported");
-  // The native Claude session has a transcript in the Claude home, so its thread is linked:
-  // one throwaway turn that asks for a new session under the id and is refused.
-  assert.match(first, new RegExp(`linked ${IDS.claudeNative.slice(0, 8)}: the next message resumes the session`), first);
-  // The Paseo Claude agent has no transcript there, so a first turn would start a new session.
-  assert.match(first, /not linked: no transcript at/, first);
-  const linkCalls = claudeCalls();
-  assert.equal(linkCalls.length, 1, `one link turn: ${JSON.stringify(linkCalls)}`);
-  assert.equal(argAfter(linkCalls[0], "--session-id"), IDS.claudeNative);
+  // The Paseo Claude agent has no transcript in the Claude home, so T3 cannot resume it.
+  assert.match(first, /no transcript at/, first);
+  assert.deepEqual(claudeCalls(), [], "the import starts no turns");
   log("import ok");
 
   const db = new DatabaseSync(path.join(t3Data, "userdata", "statev2.sqlite"), { readOnly: true });
@@ -213,49 +209,34 @@ try {
   db.close();
   log("persisted state ok");
 
-  // After linking, the user's first message resumes the original session.
+  // The user's first message resumes the original session and keeps the imported title.
   const token = fs.readFileSync(tokenFile, "utf8").trim();
-  const linked = refs.get(IDS.claudeNative).threadId;
-  try {
-    t3("thread", "send", linked, "continue", "--base-dir", t3Data, "--wait");
-  } catch {} // the stub fails every turn; only its arguments matter here
-  const sendCall = claudeCalls()[1];
-  assert.ok(sendCall, "the first message reached claude");
-  assert.equal(argAfter(sendCall, "--resume"), IDS.claudeNative, `first message resumes: ${JSON.stringify(sendCall)}`);
-  assert.equal(argAfter(sendCall, "--session-id"), undefined);
-  log("first message resumes the linked session");
-
-  // An unlinked thread's first web message fails and T3 retitles the thread from it.
-  const unlinked = refs.get(IDS.claudeViaPaseo).threadId;
+  const claudeThreadId = refs.get(IDS.claudeNative).threadId;
+  const showTitle = () => JSON.parse(t3("thread", "show", claudeThreadId, "--base-dir", t3Data, "--json")).thread.title;
   await rpc(origin, token, "orchestration.dispatchCommand", {
-    type: "message.dispatch", commandId: crypto.randomUUID(), threadId: unlinked, messageId: crypto.randomUUID(),
-    text: "resume", attachments: [], titleSeed: "resume", createdBy: "user", creationSource: "web",
+    type: "message.dispatch", commandId: crypto.randomUUID(), threadId: claudeThreadId, messageId: crypto.randomUUID(),
+    text: "continue", attachments: [], titleSeed: "continue", createdBy: "user", creationSource: "web",
     dispatchMode: { type: "start_immediately" },
   });
-  const showTitle = (id) => JSON.parse(t3("thread", "show", id, "--base-dir", t3Data, "--json")).thread;
-  await waitFor("the failed first turn", async () => {
-    const t = showTitle(unlinked);
-    return t.title !== "Claude via Paseo" && claudeCalls().length === 3;
-  });
-  log(`unlinked thread retitled to "${showTitle(unlinked).title}"`);
+  const sendCall = await waitFor("the first message to reach claude", async () => claudeCalls()[0]);
+  assert.equal(argAfter(sendCall, "--resume"), IDS.claudeNative, `first message resumes: ${JSON.stringify(sendCall)}`);
+  assert.equal(argAfter(sendCall, "--session-id"), undefined);
+  assert.equal(showTitle(), "Streaming parser refactor", "the first message keeps the imported title");
+  log("first message resumes the session");
 
   const second = tool("import", ...common, ...target, "--apply");
   assert.match(second, /Done: 0 imported, 6 already present, 0 failure/, second);
-  assert.match(second, /title restored from/, second);
-  assert.equal(showTitle(unlinked).title, "Claude via Paseo", "re-import restores the imported title");
-  assert.equal(claudeCalls().length, 3, "re-import starts no turns");
   const db2 = new DatabaseSync(path.join(t3Data, "userdata", "statev2.sqlite"), { readOnly: true });
   assert.equal(db2.prepare("SELECT count(*) AS n FROM orchestration_v2_projection_threads").get().n, 6, "no duplicate threads");
   db2.close();
   log("idempotent re-run ok");
 
-  // A rename after the restore is the user's, and a later import keeps it.
   await rpc(origin, token, "orchestration.dispatchCommand", {
-    type: "thread.metadata.update", commandId: crypto.randomUUID(), threadId: unlinked, title: "Renamed by hand",
+    type: "thread.metadata.update", commandId: crypto.randomUUID(), threadId: claudeThreadId, title: "Renamed by hand",
   });
   const third = tool("import", ...common, ...target, "--apply");
-  assert.doesNotMatch(third, /title restored from/, third);
-  assert.equal(showTitle(unlinked).title, "Renamed by hand", "re-import keeps a manual rename");
+  assert.match(third, /Done: 0 imported, 6 already present, 0 failure/, third);
+  assert.equal(showTitle(), "Renamed by hand", "re-import keeps a manual rename");
   log("manual rename kept");
 
   if (process.env.T3_SRC) {
@@ -267,7 +248,7 @@ try {
       const out = execFileSync(process.env.T3_NODE || process.execPath, [script, "--db", path.join(t3Data, "userdata", "statev2.sqlite"), "--scan", scanFile, "--claude-home", p("claude"), "--codex-home", p("codex"), ...extra], { cwd: path.dirname(script), encoding: "utf8" });
       return JSON.parse(out.slice(out.indexOf("{")));
     };
-    // The session continued in T3 after linking: Claude Code appended that turn to the
+    // The session continued in T3: Claude Code appended that turn to the
     // transcript, and T3 already shows it, so it is not backfilled a second time.
     const transcript = path.join(p("claude"), "projects", demo.replace(/[^a-zA-Z0-9]/g, "-"), `${IDS.claudeNative}.jsonl`);
     const later = { sessionId: IDS.claudeNative, cwd: demo, isSidechain: false, timestamp: new Date().toISOString() };
@@ -288,8 +269,9 @@ try {
     const claudeThread = JSON.parse(t3("thread", "show", refs.get(IDS.claudeNative).threadId, "--base-dir", t3Data, "--messages", "10", "--json"));
     const texts = JSON.stringify(claudeThread);
     assert.ok(texts.includes("Refactor the parser") && texts.includes("Done."), `history shown: ${texts.slice(0, 500)}`);
+    const parentId = refs.get(IDS.claudeViaPaseo).threadId;
     const child = await rpc(origin, token, "orchestration.getThreadProjection", { threadId: refs.get(IDS.codexWorktree).threadId });
-    assert.deepEqual(child.thread.lineage, { parentThreadId: unlinked, relationshipToParent: "subagent", rootThreadId: unlinked });
+    assert.deepEqual(child.thread.lineage, { parentThreadId: parentId, relationshipToParent: "subagent", rootThreadId: parentId });
     log("history backfill and sub-agent nesting ok");
   }
 
